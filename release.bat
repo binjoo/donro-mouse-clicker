@@ -4,7 +4,8 @@ rem  Local release helper (bat): compute today's version -> build -> tag -> push
 rem
 rem    version format : vYY.M.D.N   (e.g. v26.12.26.0, first release of the day = .0)
 rem    N is computed automatically from the tags already in this repository.
-rem    Pushing the tag makes GitHub Actions build the exe and create the Release.
+rem    Smoke build compiles both x64 and x86; pushing the tag makes GitHub
+rem    Actions build both exes and create the Release with both attachments.
 rem
 rem  Usage: release.bat        (working tree must be clean and committed)
 rem ============================================================================

@@ -21,7 +21,7 @@ jobs:
         shell: pwsh
         run: ./scripts/gen-version.ps1 -Tag "${{ github.ref_name }}"
 
-      - name: Build release exe
+      - name: Build release x64 + x86
         shell: cmd
         run: build.bat release
 
@@ -30,6 +30,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" "DonroMouseClicker.exe" `
+          gh release create "${{ github.ref_name }}" "DonroMouseClicker-x64.exe" "DonroMouseClicker-x86.exe" `
             --title "DonroMouseClicker ${{ github.ref_name }}" `
             --generate-notes

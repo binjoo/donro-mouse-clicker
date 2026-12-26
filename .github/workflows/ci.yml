@@ -17,7 +17,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build (dev 0.0.0.0)
+      - name: Build dev x64 + x86 (0.0.0.0)
         shell: cmd
         run: build.bat
 
@@ -25,5 +25,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DonroMouseClicker-dev
-          path: DonroMouseClicker.exe
+          path: |
+            DonroMouseClicker-x64.exe
+            DonroMouseClicker-x86.exe
           if-no-files-found: error
