@@ -1,0 +1,29 @@
+name: CI
+
+# 日常 push / PR：只做开发构建验证（版本 0.0.0.0），不产生版本号，不发布
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build (dev 0.0.0.0)
+        shell: cmd
+        run: build.bat
+
+      - name: Upload dev build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DonroMouseClicker-dev
+          path: DonroMouseClicker.exe
+          if-no-files-found: error

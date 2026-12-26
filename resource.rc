@@ -1,0 +1,41 @@
+#pragma code_page(65001)
+#include <winver.h>
+#include "version.h"   // 构建时生成：APP_VERSION_COMMA / APP_VERSION_STR（dev 构建为 0.0.0.0）
+
+// 应用图标（16 / 24 / 32 / 48 / 64 / 128 / 256 七档）：石榴切面籽粒 + 点击箭头（源图见 icons\pomegranate）
+//   101 = 默认 / 停止态（灰色石榴籽 + 灰色箭头，app.ico）
+//   102 = 运行态（亮色石榴籽 + 亮色箭头，app_run.ico；与 101 按 420ms 轮换闪烁）
+101 ICON "app.ico"
+102 ICON "app_run.ico"
+
+// 应用清单：启用 Common Controls v6 视觉样式（系统自带的统一控件外观）
+1 24 "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION APP_VERSION_COMMA
+ PRODUCTVERSION APP_VERSION_COMMA
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName",      "Donro"
+            VALUE "FileDescription",  "丹若鼠标自动点击器"
+            VALUE "FileVersion",      APP_VERSION_STR
+            VALUE "InternalName",     "DonroMouseClicker"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 Donro"
+            VALUE "OriginalFilename", "DonroMouseClicker.exe"
+            VALUE "ProductName",      "丹若鼠标自动点击器"
+            VALUE "ProductVersion",   APP_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

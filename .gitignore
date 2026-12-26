@@ -1,0 +1,25 @@
+# ---- 构建产物（exe 只通过 GitHub Release 发布，不进仓库） ----
+*.exe
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+
+# ---- 构建时生成（scripts/gen-version.ps1） ----
+version.h
+
+# ---- 各人本机运行设置 ----
+config.ini
+
+# ---- 本地产物：设计稿、图标源、预览图、临时文件，不上传 ----
+.temp/
+
+# ---- WorkBuddy 本地数据（记忆、备份、测试脚本） ----
+.workbuddy/
+
+# ---- 杂项 ----
+Thumbs.db
+desktop.ini
+.vs/
+.vscode/

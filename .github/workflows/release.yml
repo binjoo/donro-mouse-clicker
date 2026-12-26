@@ -1,0 +1,35 @@
+name: Release
+
+# 发布：push 一个 vYY.M.D.N 标签（例 v26.12.26.0）即触发
+#   tag 是版本号的唯一来源：从 tag 取版本 -> 生成 version.h -> 编译 exe -> 创建 GitHub Release
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate version header from tag
+        shell: pwsh
+        run: ./scripts/gen-version.ps1 -Tag "${{ github.ref_name }}"
+
+      - name: Build release exe
+        shell: cmd
+        run: build.bat release
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" "DonroMouseClicker.exe" `
+            --title "丹若鼠标自动点击器 ${{ github.ref_name }}" `
+            --generate-notes
