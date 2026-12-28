@@ -521,7 +521,7 @@ static bool SaveIniFile(void) {
 
     char body[900];
     int n = wsprintfA(body,
-        "; Danruo Mouse Clicker settings (config.ini, same folder as the exe)\r\n"
+        "; Donro Mouse Clicker settings (config.ini, same folder as the exe)\r\n"
         "; Delete this file to restore defaults.\r\n"
         "; Keys: F1-F12 = 112-123. Mods: Alt=1 Ctrl=2 Shift=4 Win=8.\r\n"
         "; Unit: 1=sec/click 2=clicks/sec. ValueMilli = value x 1000. Mouse: 0=left 1=middle 2=right.\r\n"
