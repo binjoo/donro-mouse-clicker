@@ -2675,18 +2675,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_GETDPISCALEDSIZE: {
-        // 系统询问跨显示器时窗口该变成多大：外框始终固定 618×600，拒绝自动缩放
+        // 跨显示器时按新 DPI 给外框尺寸：逻辑尺寸 412×400（100% 时 412×400，150% 时 618×600）
         SIZE* sz = (SIZE*)lParam;
-        if (sz) { sz->cx = 618; sz->cy = 600; }
+        int ndpi = (int)wParam;
+        if (sz && ndpi >= 48) { sz->cx = MulDiv(412, ndpi, 96); sz->cy = MulDiv(400, ndpi, 96); }
         return TRUE;
     }
 
     case WM_DPICHANGED: {
-        // 界面比例固定 150%、外框固定 618×600；系统默认会按 DPI 比例缩放窗口，这里强制改回
+        // 跟随系统 DPI：换字体、按逻辑尺寸 412×400 缩放外框、重排控件
         if (g_cap.active) CancelCapture(false);
+        int ndpi = (int)LOWORD(wParam);
+        if (ndpi >= 48 && ndpi != g_dpi) ChangeDpi(ndpi);
         const RECT* pr = (const RECT*)lParam;
         int nx = pr ? pr->left : 0, ny = pr ? pr->top : 0;
-        SetWindowPos(hwnd, NULL, nx, ny, 618, 600, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, NULL, nx, ny, S(412), S(400), SWP_NOZORDER | SWP_NOACTIVATE);
         RecalcLayout();
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
@@ -2834,15 +2837,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wc.lpszClassName = kWinClass;
     RegisterClassExW(&wc);
 
-    // 界面固定按 150% 比例绘制，外框固定 618×600 像素（不随系统缩放变化）
-    g_dpi = 144;
+    // 跟随系统 DPI：逻辑尺寸 412×400，100% 时外框 412×400，150% 时 618×600
+    g_dpi = pGetDpiForSystem ? (int)pGetDpiForSystem() : 96;
+    if (g_dpi < 48) g_dpi = 96;
 
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    int winW = S(412), winH = S(400);
     int winX = 0, winY = 0;
-    CalcCenteredPos(618, 600, &winX, &winY);
+    CalcCenteredPos(winW, winH, &winX, &winY);   // 每次启动居中打开，不记位置
     HWND hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, kWinClass, kAppTitle, style,
-        winX, winY, 618, 600, NULL, NULL, hInst, NULL);
+        winX, winY, winW, winH, NULL, NULL, hInst, NULL);
     if (!hwnd) return 1;
+
+    // 窗口所在屏 DPI 与系统 DPI 不同（多屏缩放不一致）时，按所在屏修正
+    if (pGetDpiForWindow) {
+        int wdpi = (int)pGetDpiForWindow(hwnd);
+        if (wdpi >= 48 && wdpi != g_dpi) {
+            g_dpi = wdpi;
+            SetWindowPos(hwnd, NULL, winX, winY, S(412), S(400), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
 
     CreateFontsOnly();
     RecalcLayout();
