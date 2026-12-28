@@ -258,11 +258,11 @@ static void FormatCount(LONGLONG v, wchar_t* out) {
     int n = 0;
     unsigned long long u = (unsigned long long)v;
     while (u > 0 && n < 30) { tmp[n++] = (wchar_t)(L'0' + (u % 10)); u /= 10; }
-    int j = 0, k = 0;
+    int j = 0;
     for (int i = n - 1; i >= 0; --i) {
-        if (k > 0 && (k % 3) == 0) out[j++] = L',';
+        // i 是距个位的位数：每三位一组，组间插逗号（首位前不插）
+        if (i < n - 1 && (i % 3) == 2) out[j++] = L',';
         out[j++] = tmp[i];
-        ++k;
     }
     out[j] = 0;
 }
