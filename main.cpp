@@ -1343,30 +1343,36 @@ static void SendOneClick(void) {
 
 static DWORD WINAPI ClickThreadProc(LPVOID) {
     HANDLE ev[2] = { g_evStop, g_evWake };
-    SendOneClick();
+    // 按绝对时间点排程：下一次点击 = 上一次点击时刻 + 间隔，
+    // SendInput 本身的耗时算进间隔内，实际速率不随单次耗时漂移。
     ULONGLONG last = GetTickCount64();
+    SendOneClick();
     for (;;) {
         if (!g_runFlag) break;
-        DWORD iv = (DWORD)g_intervalMs;
         bool stop = false, click = false;
         for (;;) {
             if (!g_runFlag) { stop = true; break; }
-            ULONGLONG elapsed = GetTickCount64() - last;
-            DWORD remain = (elapsed >= iv) ? 0 : (DWORD)(iv - elapsed);
-            if (remain == 0) { click = true; break; }
+            DWORD iv = (DWORD)g_intervalMs;
+            ULONGLONG deadline = last + iv;
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) { click = true; break; }
+            DWORD remain = (DWORD)(deadline - now);
             DWORD w = WaitForMultipleObjects(2, ev, FALSE, remain);
             if (w == WAIT_OBJECT_0) { stop = true; break; }
             if (w == WAIT_OBJECT_0 + 1) {
                 ResetEvent(g_evWake);
-                iv = (DWORD)g_intervalMs;
-                continue;
+                continue;   // 间隔已变，按新间隔从上一次点击时刻重新算截止点
             }
             // WAIT_TIMEOUT：回到内层循环重新计算剩余时间
         }
         if (stop) break;
         if (click) {
-            SendOneClick();
+            DWORD iv = (DWORD)g_intervalMs;
+            ULONGLONG scheduled = last + iv;
             last = GetTickCount64();
+            SendOneClick();
+            // 落后超过一个完整间隔（系统卡顿等）：跳过错过的次数，不突发补点
+            if (GetTickCount64() >= scheduled + iv) last = GetTickCount64();
         }
     }
     return 0;
