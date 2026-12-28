@@ -2,7 +2,7 @@
 
 原生 Win32（Unicode / C++17）单文件实现的鼠标自动连点小工具：按一下全局热键，鼠标按设定间隔连续点击左键 / 中键 / 右键；再按一下停止。
 
-只依赖系统 DLL：`user32`、`gdi32`、`advapi32`、`winmm`；`shell32` 动态加载（托盘图标、打开作者博客）。生成的 exe 约 300 KB，免安装。
+只依赖系统 DLL：`user32`、`gdi32`、`advapi32`、`winmm`；`shell32` 动态加载（托盘图标、打开作者博客）。生成的 exe 约 240 KB，免安装。
 
 作者博客：<https://digu.plus>
 
@@ -66,7 +66,7 @@ vYY.M.D.N      例：v26.12.26.0
 ```
 main.cpp                 全部源码（界面、设置、热键、点击线程、自绘控件、托盘）
 resource.rc / app.manifest   图标与版本资源、Common Controls v6 清单
-app.ico / app_run.ico    停止态 / 运行态图标（16–256 px）
+app.ico / app_run.ico    停止态图标（16–256 px）/ 运行态图标（16–64 px）
 build.bat                本地编译（默认 dev 同时出 x64 + x86；可加 x64/x86/release）
 release.bat              本地一键发布：算版本 → 编译 → 打 tag → push
 scripts/gen-version.ps1  生成 version.h（-Dev 或 -Tag vYY.M.D.N）

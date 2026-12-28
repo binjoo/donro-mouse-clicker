@@ -2,9 +2,9 @@
 #include <winver.h>
 #include "version.h"   // 构建时生成：APP_VERSION_COMMA / APP_VERSION_STR（dev 构建为 0.0.0.0）
 
-// 应用图标（16 / 24 / 32 / 48 / 64 / 128 / 256 七档）：石榴切面籽粒 + 点击箭头（源图见 icons\pomegranate）
-//   101 = 默认 / 停止态（灰色石榴籽 + 灰色箭头，app.ico）
-//   102 = 运行态（亮色石榴籽 + 亮色箭头，app_run.ico；与 101 按 420ms 轮换闪烁）
+// 应用图标：石榴切面籽粒 + 点击箭头（源图见 icons\pomegranate）
+//   101 = 默认 / 停止态（灰色石榴籽 + 灰色箭头，app.ico，16 / 24 / 32 / 48 / 64 / 128 / 256 七档）
+//   102 = 运行态（亮色石榴籽 + 亮色箭头，app_run.ico，16 / 24 / 32 / 48 / 64 五档；只用于任务栏与托盘，与 101 按 420ms 轮换闪烁）
 101 ICON "app.ico"
 102 ICON "app_run.ico"
 
