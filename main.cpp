@@ -151,8 +151,6 @@ struct CaptureState {
     bool  closing;
     int   target;      // 0 = 开始按键, 1 = 停止按键
     int   err;         // 0 等待, 1 按键冲突, 2 缺少修饰键
-    DWORD mods;
-    bool  keyDown[256];
 };
 
 static HINSTANCE g_hInst;
@@ -162,7 +160,6 @@ static int  g_dpi = 96;
 static Settings g_set;
 static Layout   g_L;
 static CaptureState g_cap;
-static HHOOK g_hKbHook;
 
 // 控件
 static HWND g_hBtnMain, g_hBtnLeft, g_hBtnMid, g_hBtnRight;
@@ -1918,9 +1915,20 @@ static LRESULT CALLBACK IntervalEditProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return CallWindowProcW(g_oldEditProc, h, m, w, l);
 }
 
+// 改键捕获框：窗口聚焦捕获，不装全局键盘钩子（Win 组合键被系统外壳截走，界面里设不了；
+// 已存配置里的 Win 组合仍可经 RegisterHotKey 生效）
 static LRESULT CALLBACK CapEditProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
-    case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
+    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+        if (g_cap.active && !(l & (1 << 30))) {   // 忽略长按重复
+            DWORD mods = 0;
+            if (GetKeyState(VK_CONTROL) & 0x8000) mods |= MOD_CONTROL;
+            if (GetKeyState(VK_MENU) & 0x8000)    mods |= MOD_ALT;
+            if (GetKeyState(VK_SHIFT) & 0x8000)   mods |= MOD_SHIFT;
+            PostMessageW(g_hwnd, WM_APP_KEY, w, (LPARAM)mods);
+        }
+        return 0;
+    case WM_KEYUP: case WM_SYSKEYUP:
     case WM_CHAR: case WM_PASTE: case WM_CLEAR: case WM_CUT:
         return 0;
     }
@@ -2035,51 +2043,6 @@ static void ShowBottomTemp(const wchar_t* text, bool red) {
 
 // ---------------------------------------------------------------- 改键捕获
 
-static DWORD RecomputeMods(void) {
-    DWORD m = 0;
-    if (g_cap.keyDown[VK_LCONTROL] || g_cap.keyDown[VK_RCONTROL] || g_cap.keyDown[VK_CONTROL]) m |= MOD_CONTROL;
-    if (g_cap.keyDown[VK_LMENU] || g_cap.keyDown[VK_RMENU] || g_cap.keyDown[VK_MENU]) m |= MOD_ALT;
-    if (g_cap.keyDown[VK_LSHIFT] || g_cap.keyDown[VK_RSHIFT] || g_cap.keyDown[VK_SHIFT]) m |= MOD_SHIFT;
-    if (g_cap.keyDown[VK_LWIN] || g_cap.keyDown[VK_RWIN]) m |= MOD_WIN;
-    return m;
-}
-
-static LRESULT CALLBACK KbHookProc(int code, WPARAM wParam, LPARAM lParam) {
-    if (code == HC_ACTION && g_cap.active) {
-        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lParam;
-        DWORD vk = k->vkCode;
-        bool down = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
-        bool up = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
-        if (vk < 256) {
-            if (IsModifierVk(vk)) {
-                if (down) {
-                    if (!g_cap.keyDown[vk]) {
-                        g_cap.keyDown[vk] = true;
-                        g_cap.mods = RecomputeMods();
-                    }
-                } else if (up) {
-                    g_cap.keyDown[vk] = false;
-                    g_cap.mods = RecomputeMods();
-                }
-                return 1;
-            }
-            if (down) {
-                if (!g_cap.keyDown[vk]) {
-                    g_cap.keyDown[vk] = true;
-                    DWORD mods = g_cap.mods;
-                    DWORD scan = k->scanCode & 0xFF;
-                    DWORD ext = (k->flags & LLKHF_EXTENDED) ? 1 : 0;
-                    PostMessageW(g_hwnd, WM_APP_KEY, (WPARAM)vk, (LPARAM)(mods | (scan << 8) | (ext << 16)));
-                }
-            } else if (up) {
-                g_cap.keyDown[vk] = false;
-            }
-        }
-        return 1;
-    }
-    return CallNextHookEx(NULL, code, wParam, lParam);
-}
-
 static RECT CaptureRect(void) {
     return (g_cap.target == 0) ? g_L.keyStart : g_L.keyStop;
 }
@@ -2105,7 +2068,6 @@ static void RefocusIfCaptureFocused(void) {
 static void CloseCaptureSuccess(bool alreadyRegistered) {
     g_cap.active = false;
     g_cap.closing = true;
-    if (g_hKbHook) { UnhookWindowsHookEx(g_hKbHook); g_hKbHook = NULL; }
     RECT r = CaptureRect();
     if (g_hEditCap) ShowWindow(g_hEditCap, SW_HIDE);
     if (g_hBtnStart) ShowWindow(g_hBtnStart, SW_SHOW);
@@ -2134,7 +2096,6 @@ static void CancelCapture(bool hint) {
     RECT r = CaptureRect();
     g_cap.active = false;
     g_cap.closing = true;
-    if (g_hKbHook) { UnhookWindowsHookEx(g_hKbHook); g_hKbHook = NULL; }
     if (g_hEditCap) ShowWindow(g_hEditCap, SW_HIDE);
     if (g_hBtnStart) ShowWindow(g_hBtnStart, SW_SHOW);
     if (g_hBtnStop) ShowWindow(g_hBtnStop, SW_SHOW);
@@ -2260,8 +2221,6 @@ static void BeginCapture(int target) {
     g_cap.closing = false;
     g_cap.target = target;
     g_cap.err = 0;
-    g_cap.mods = 0;
-    ZeroMemory(g_cap.keyDown, sizeof(g_cap.keyDown));
 
     SetWindowTextW(g_hEditCap, L"按下快捷键，ESC取消");
     MoveWindow(g_hEditCap, er.left, er.top, er.right - er.left, er.bottom - er.top, TRUE);
@@ -2270,13 +2229,8 @@ static void BeginCapture(int target) {
     HWND tgt = (target == 0) ? g_hBtnStart : g_hBtnStop;
     if (tgt) ShowWindow(tgt, SW_HIDE);
     ShowWindow(g_hEditCap, SW_SHOW);
-    SetFocus(g_hEditCap);
+    SetFocus(g_hEditCap);   // 窗口聚焦捕获：按键消息直达捕获框子类过程
 
-    g_hKbHook = SetWindowsHookExW(WH_KEYBOARD_LL, KbHookProc, g_hInst, 0);
-    if (!g_hKbHook) {
-        CancelCapture(false);
-        return;
-    }
     InflateRect(&br, S(4), S(4));
     InvalidateRect(g_hwnd, &br, FALSE);
 }
@@ -2665,20 +2619,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_CLOSE:
-        if (g_cap.active) {
-            g_cap.active = false;
-            if (g_hKbHook) { UnhookWindowsHookEx(g_hKbHook); g_hKbHook = NULL; }
-        }
+        g_cap.active = false;
         StopClicking(false);
         DestroyWindow(hwnd);
         return 0;
 
     case WM_DESTROY: {
         g_inDestroy = true;
-        if (g_cap.active) {
-            g_cap.active = false;
-            if (g_hKbHook) { UnhookWindowsHookEx(g_hKbHook); g_hKbHook = NULL; }
-        }
+        g_cap.active = false;
         StopClicking(false);
         TrayRemove();
         KillTimer(hwnd, TIMER_COUNT);
@@ -2840,7 +2788,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
         if (g_cap.active) {
-            // 捕获期间键盘消息由低级钩子吞掉并转成 WM_APP_KEY
+            // 捕获期间不走对话框键盘导航，按键直达捕获框并转成 WM_APP_KEY
             DispatchMessageW(&m);
             continue;
         }
