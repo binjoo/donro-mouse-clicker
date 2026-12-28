@@ -1,7 +1,7 @@
 // 丹若鼠标自动点击器（版本号在构建时由 scripts/gen-version.ps1 生成的 version.h 注入）
 // 原生 Win32 (Unicode, C++17)，单文件实现。
 // 只依赖系统 DLL：user32 / gdi32 / advapi32 / winmm；shell32 动态加载（通知区域图标、打开作者博客）。
-// 设置保存在 exe 同目录的 config.ini（旧文件名 DonroMouseClicker.ini 首次启动自动改名）；旧版注册表键仅在首次启动时迁移并清理。
+// 设置保存在 exe 同目录 data\config.ini（旧同目录 config.ini / DonroMouseClicker.ini 首次启动自动迁移）；旧版注册表键仅在首次启动时迁移并清理。
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -65,8 +65,9 @@ static const wchar_t* kAppTitle  = L"丹若鼠标自动点击器" APP_TITLE_SUFF
 static const wchar_t* kWinClass  = L"DonroMouseClickerWnd";
 static const wchar_t* kMutexName = L"Local\\DonroMouseClicker_SingleInstance";
 static const wchar_t* kRegPath   = L"Software\\DonroMouseClicker";   // 仅用于迁移旧版设置后清理
-static const wchar_t* kIniName   = L"config.ini";                     // 设置文件：与 exe 同目录
-static const wchar_t* kOldIniName = L"DonroMouseClicker.ini";        // 旧文件名：存在且 config.ini 不存在时自动改名
+static const wchar_t* kIniName   = L"data\\config.ini";               // 设置文件：exe 同目录 data 子目录（Scoop 以目录联接 persist 整个 data）
+static const wchar_t* kLegacyIniName = L"config.ini";                 // 旧位置：exe 同目录，首次启动迁移到 data 子目录
+static const wchar_t* kOldIniName = L"DonroMouseClicker.ini";        // 更旧文件名：同上迁移
 // 作者博客链接：底栏右侧可点击文字与其打开的地址
 static const wchar_t* kAuthorText = L"作者博客：digu.plus";
 static const wchar_t* kAuthorUrl  = L"https://digu.plus";
@@ -381,34 +382,55 @@ static DWORD CalcIntervalMs(DWORD unit, DWORD milli) {
     return (DWORD)((1000000ULL + milli / 2) / milli);
 }
 
-// ---------------------------------------------------------------- 设置文件（同目录 INI）
+// ---------------------------------------------------------------- 设置文件（data 子目录 INI）
 
 static wchar_t g_iniPath[MAX_PATH];
+static wchar_t g_exeDir[MAX_PATH];   // exe 所在目录，带结尾反斜杠
 
-// 旧文件名 DonroMouseClicker.ini → config.ini：只在 config.ini 不存在时才改名迁移
+// 确保 data 目录存在（Scoop 下是 persist 的目录联接，已存在时直接通过）
+static bool EnsureDataDir(void) {
+    wchar_t dir[MAX_PATH];
+    lstrcpynW(dir, g_iniPath, MAX_PATH);
+    int i = lstrlenW(dir);
+    while (i > 0 && dir[i - 1] != L'\\' && dir[i - 1] != L'/') --i;
+    if (i <= 1) return false;
+    dir[i - 1] = 0;
+    DWORD attr = GetFileAttributesW(dir);
+    if (attr != INVALID_FILE_ATTRIBUTES) return (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (CreateDirectoryW(dir, NULL)) return true;
+    attr = GetFileAttributesW(dir);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+// 旧位置 config.ini / DonroMouseClicker.ini → data\config.ini：只在新位置不存在时迁移
 static void MigrateOldIni(void) {
-    if (!g_iniPath[0]) return;
+    if (!g_iniPath[0] || !g_exeDir[0]) return;
     if (GetFileAttributesW(g_iniPath) != INVALID_FILE_ATTRIBUTES) return;
-    wchar_t oldPath[MAX_PATH];
-    int i = lstrlenW(g_iniPath);
-    while (i > 0 && g_iniPath[i - 1] != L'\\' && g_iniPath[i - 1] != L'/') --i;
-    if (i + lstrlenW(kOldIniName) >= MAX_PATH) return;
-    lstrcpynW(oldPath, g_iniPath, i + 1);
-    lstrcpynW(oldPath + i, kOldIniName, MAX_PATH - i);
-    DWORD attr = GetFileAttributesW(oldPath);
-    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return;
-    if (MoveFileExW(oldPath, g_iniPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return;
-    // 改不了名（占用/只读等）就复制一份，再尽量清理旧文件
-    if (CopyFileW(oldPath, g_iniPath, FALSE)) DeleteFileW(oldPath);
+    const wchar_t* names[2] = { kLegacyIniName, kOldIniName };
+    for (int k = 0; k < 2; ++k) {
+        wchar_t oldPath[MAX_PATH];
+        if (lstrlenW(g_exeDir) + lstrlenW(names[k]) >= MAX_PATH) continue;
+        lstrcpynW(oldPath, g_exeDir, MAX_PATH);
+        lstrcatW(oldPath, names[k]);
+        DWORD attr = GetFileAttributesW(oldPath);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (!EnsureDataDir()) return;
+        if (MoveFileExW(oldPath, g_iniPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return;
+        // 改不了名（占用/只读等）就复制一份，再尽量清理旧文件
+        if (CopyFileW(oldPath, g_iniPath, FALSE)) DeleteFileW(oldPath);
+        return;
+    }
 }
 
 static void InitIniPath(void) {
     g_iniPath[0] = 0;
+    g_exeDir[0] = 0;
     DWORD n = GetModuleFileNameW(NULL, g_iniPath, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) { g_iniPath[0] = 0; return; }
     int i = (int)n;
     while (i > 0 && g_iniPath[i - 1] != L'\\' && g_iniPath[i - 1] != L'/') --i;
     if (i + lstrlenW(kIniName) >= MAX_PATH) { g_iniPath[0] = 0; return; }
+    lstrcpynW(g_exeDir, g_iniPath, i + 1);
     lstrcpynW(g_iniPath + i, kIniName, MAX_PATH - i);
     MigrateOldIni();
 }
@@ -439,7 +461,7 @@ static void SetDefaultSettings(Settings* s) {
     s->mouse = 0;
 }
 
-// INI 格式（UTF-8/ASCII，与 exe 同目录，文件名 config.ini）：
+// INI 格式（UTF-8/ASCII，exe 同目录 data 子目录，文件名 config.ini）：
 //   [Hotkeys]  StartVk / StartMods / StopVk / StopMods
 //   [Interval] Unit（1=秒/次 2=次/秒） / ValueMilli（数值×1000）
 //   [Mouse]    Button（0=左键 1=中键 2=右键）
@@ -516,12 +538,13 @@ static bool LoadIniFile(Settings* out) {
 
 static bool SaveIniFile(void) {
     if (!g_iniPath[0]) return false;
+    if (!EnsureDataDir()) return false;
     wchar_t tmp[MAX_PATH + 8];
     wsprintfW(tmp, L"%s.tmp", g_iniPath);
 
     char body[900];
     int n = wsprintfA(body,
-        "; Donro Mouse Clicker settings (config.ini, same folder as the exe)\r\n"
+        "; Donro Mouse Clicker settings (data\\config.ini next to the exe)\r\n"
         "; Delete this file to restore defaults.\r\n"
         "; Keys: F1-F12 = 112-123. Mods: Alt=1 Ctrl=2 Shift=4 Win=8.\r\n"
         "; Unit: 1=sec/click 2=clicks/sec. ValueMilli = value x 1000. Mouse: 0=left 1=middle 2=right.\r\n"
@@ -588,7 +611,7 @@ static void MigrateLegacyRegistry(void) {
 }
 
 static void DeleteLegacyRegistry(void) {
-    // 设置已经以同目录 INI 为准，顺手清掉旧版残留键（不存在时返回失败，无副作用）
+    // 设置已经以 data\config.ini 为准，顺手清掉旧版残留键（不存在时返回失败，无副作用）
     RegDeleteKeyW(HKEY_CURRENT_USER, kRegPath);
 }
 
