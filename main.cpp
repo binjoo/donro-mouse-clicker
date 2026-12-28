@@ -201,13 +201,19 @@ static const int kBanDurMs = 260;
 
 // 运行状态
 static volatile LONG  g_runFlag;      // 0 / 1
-static volatile LONG  g_intervalMs;
+static volatile LONGLONG g_intervalUs;
 static volatile LONG  g_mouseBtn;
 static volatile LONG64 g_count;
 static HANDLE g_hClickThread, g_evStop, g_evWake;
 static ULONGLONG g_startTick;
 static bool g_hiRes;
 static LONGLONG g_shownCount;
+static LONGLONG g_runStartCount;      // 本次运行开始时的累计计数（算本次次数与平均速率）
+static ULONGLONG g_lastRunMs;         // 上一次运行的时长（停止后横幅保留显示）
+static int g_cpsTenths = -1;          // 实测速率 ×10，-1 表示尚无足够样本
+struct CpsSample { ULONGLONG tick; LONGLONG count; };
+static CpsSample g_cpsSamples[16];    // 近约 2.4 秒采样环（TIMER_COUNT 每 150ms 一点）
+static int g_cpsHead, g_cpsLen;
 
 // 间隔草稿与提示
 static int  g_unitSel = 2;     // 下拉框当前选中的单位（草稿）
@@ -277,6 +283,29 @@ static LONGLONG ReadCount(void) {
 }
 
 static bool IsRunning(void) { return g_runFlag != 0; }
+
+// 实测速率采样：间隔 1 秒以上用本次运行平均（窗口太短只会跳变），否则用近 1 秒窗口
+static void UpdateCpsSample(ULONGLONG now, LONGLONG count) {
+    g_cpsSamples[g_cpsHead].tick = now;
+    g_cpsSamples[g_cpsHead].count = count;
+    g_cpsHead = (g_cpsHead + 1) % 16;
+    if (g_cpsLen < 16) ++g_cpsLen;
+    if (g_intervalUs >= 1000000) {
+        ULONGLONG el = now - g_startTick;
+        if (el >= 500) g_cpsTenths = (int)(((count - g_runStartCount) * 10000 + (LONGLONG)el / 2) / (LONGLONG)el);
+        return;
+    }
+    for (int i = 0; i < g_cpsLen; ++i) {
+        const CpsSample& s = g_cpsSamples[(g_cpsHead + 16 - g_cpsLen + i) % 16];
+        ULONGLONG el = now - s.tick;
+        if (el >= 900) {
+            g_cpsTenths = (int)(((count - s.count) * 10000 + (LONGLONG)el / 2) / (LONGLONG)el);
+            return;
+        }
+    }
+    ULONGLONG el = now - g_startTick;
+    if (el >= 500) g_cpsTenths = (int)(((count - g_runStartCount) * 10000 + (LONGLONG)el / 2) / (LONGLONG)el);
+}
 
 // ---------------------------------------------------------------- 快捷键名与合法性
 
@@ -370,13 +399,14 @@ static bool IsValidInterval(DWORD unit, DWORD milli) {
     return milli >= 100 && milli <= MaxMilliForUnit(unit);
 }
 
-static DWORD CalcIntervalMs(DWORD unit, DWORD milli) {
+static LONGLONG CalcIntervalUs(DWORD unit, DWORD milli) {
     if (unit == 1) {
-        // 秒/次：ms = 数值 × 1000 = milli
-        return milli;
+        // 秒/次：微秒 = 数值 × 1,000,000 = milli × 1000
+        return (LONGLONG)milli * 1000;
     }
-    // 次/秒：ms = 1000 ÷ 数值 = 1,000,000 ÷ milli，四舍五入
-    return (DWORD)((1000000ULL + milli / 2) / milli);
+    // 次/秒：微秒 = 1,000,000 ÷ 数值 = 1,000,000,000 ÷ milli，四舍五入。
+    // 用微秒不用毫秒：80 次/秒间隔 12.5ms，取整成 13ms 速率天花板只有 76.9。
+    return (LONGLONG)((1000000000ULL + milli / 2) / milli);
 }
 
 // ---------------------------------------------------------------- 设置文件（data 子目录 INI）
@@ -990,14 +1020,24 @@ static void PaintBannerLayer(HDC dc, bool run, const RECT& clip) {
     SelectObject(dc, g_fSmall);
     SetTextColor(dc, run ? RGB(62, 106, 62) : RGB(93, 93, 93));
     int smTop = baseY - tSmall.tmAscent;
-    RECT sm = { g_L.padX, smTop, g_L.cw - S(146), smTop + tSmall.tmHeight };
+    RECT sm = { g_L.padX, smTop, g_L.cw - S(236), smTop + tSmall.tmHeight };
     DrawTextW(dc, summary, -1, &sm, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 
-    // 右上：本次点击（与左上大字上沿齐平）
+    // 右上：实测速率与本次运行时长（与左上大字上沿齐平；从未运行过时显示「本次点击」）
     SetTextColor(dc, run ? RGB(62, 106, 62) : RGB(93, 93, 93));
     int capTop = stateTop + leadDiff;
-    RECT capr = { g_L.cw - S(150), capTop, g_L.cw - g_L.padX, capTop + tSmall.tmHeight };
-    DrawTextW(dc, L"本次点击", -1, &capr, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+    RECT capr = { g_L.cw - S(230), capTop, g_L.cw - g_L.padX, capTop + tSmall.tmHeight };
+    if (run || g_lastRunMs > 0) {
+        wchar_t dur[24], cap[64];
+        FormatDuration(run ? (GetTickCount64() - g_startTick) : g_lastRunMs, dur);
+        if (g_cpsTenths >= 0)
+            wsprintfW(cap, L"实测 %d.%d 次/秒 · %s", g_cpsTenths / 10, g_cpsTenths % 10, dur);
+        else
+            wsprintfW(cap, L"实测 -- 次/秒 · %s", dur);
+        DrawTextW(dc, cap, -1, &capr, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+    } else {
+        DrawTextW(dc, L"本次点击", -1, &capr, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+    }
 
     // 右下：本次计数大字 + “次”（数字底边落在同一基线上）
     wchar_t numBuf[40];
@@ -1361,40 +1401,67 @@ static void SendOneClick(void) {
     }
 }
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+// 微秒级单调时钟。GetTickCount64 的分辨率只有约 15.6ms，拿它算 10ms 间隔的截止点
+// 会出现「定时器已醒、时钟还没走过截止点、再等一轮」，速率直接腰斩，必须用 QPC。
+static LONGLONG NowUs(void) {
+    static LONGLONG freq = 0;
+    if (!freq) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); freq = f.QuadPart; }
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    // 分开算整秒和余数，避免计数器直接乘 1,000,000 在开机约 10 天后溢出
+    return c.QuadPart / freq * 1000000 + c.QuadPart % freq * 1000000 / freq;
+}
+
 static DWORD WINAPI ClickThreadProc(LPVOID) {
-    HANDLE ev[2] = { g_evStop, g_evWake };
-    // 按绝对时间点排程：下一次点击 = 上一次点击时刻 + 间隔，
-    // SendInput 本身的耗时算进间隔内，实际速率不随单次耗时漂移。
-    ULONGLONG last = GetTickCount64();
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    // 高精度等待定时器：不受系统 15.625ms 时钟节拍取整影响（老系统退回普通定时器）
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    HANDLE ev[3] = { g_evStop, g_evWake, timer };
+    // 按绝对截止点排程：下一次点击 = 上一次原定截止点 + 间隔，晚醒时下一轮自动缩短等待追回，
+    // 误差不逐轮累积；落后超过一个完整间隔（系统卡顿等）才跳过错过的次数，不突发补点。
+    LONGLONG last = NowUs();   // 上一次点击的原定时刻（微秒）
     SendOneClick();
     for (;;) {
         if (!g_runFlag) break;
         bool stop = false, click = false;
+        LONGLONG deadline = 0;
         for (;;) {
             if (!g_runFlag) { stop = true; break; }
-            DWORD iv = (DWORD)g_intervalMs;
-            ULONGLONG deadline = last + iv;
-            ULONGLONG now = GetTickCount64();
-            if (now >= deadline) { click = true; break; }
-            DWORD remain = (DWORD)(deadline - now);
-            DWORD w = WaitForMultipleObjects(2, ev, FALSE, remain);
+            LONGLONG ivUs = g_intervalUs;
+            deadline = last + ivUs;
+            LONGLONG remainUs = deadline - NowUs();
+            if (remainUs <= 0) { click = true; break; }
+            DWORD w;
+            if (timer) {
+                LARGE_INTEGER due;
+                due.QuadPart = -remainUs * 10;   // 相对时间，100ns 单位
+                SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+                w = WaitForMultipleObjects(3, ev, FALSE, INFINITE);
+                CancelWaitableTimer(timer);
+            } else {
+                w = WaitForMultipleObjects(2, ev, FALSE, (DWORD)((remainUs + 999) / 1000));
+            }
             if (w == WAIT_OBJECT_0) { stop = true; break; }
             if (w == WAIT_OBJECT_0 + 1) {
                 ResetEvent(g_evWake);
-                continue;   // 间隔已变，按新间隔从上一次点击时刻重新算截止点
+                continue;   // 间隔已变，按新间隔从上一次原定时刻重新算截止点
             }
-            // WAIT_TIMEOUT：回到内层循环重新计算剩余时间
+            // 定时器到点 / WAIT_TIMEOUT：回到内层循环重新计算剩余时间
         }
         if (stop) break;
         if (click) {
-            DWORD iv = (DWORD)g_intervalMs;
-            ULONGLONG scheduled = last + iv;
-            last = GetTickCount64();
+            LONGLONG ivUs = g_intervalUs;
+            last = deadline;
             SendOneClick();
-            // 落后超过一个完整间隔（系统卡顿等）：跳过错过的次数，不突发补点
-            if (GetTickCount64() >= scheduled + iv) last = GetTickCount64();
+            if (NowUs() >= deadline + ivUs) last = NowUs();
         }
     }
+    if (timer) CloseHandle(timer);
     return 0;
 }
 
@@ -1598,11 +1665,14 @@ static void StartClicking(void) {
     if (g_runFlag) return;
     if (g_cap.active) CancelCapture(false);
     g_startTick = GetTickCount64();
-    g_hiRes = false;
-    DWORD ms = (DWORD)g_intervalMs;
-    if (ms < 20) {
-        if (timeBeginPeriod(1) == TIMERR_NOERROR) g_hiRes = true;
-    }
+    g_runStartCount = ReadCount();
+    g_cpsTenths = -1;
+    g_cpsHead = 0;
+    g_cpsLen = 0;
+    UpdateCpsSample(g_startTick, g_runStartCount);
+    // 运行期间把系统定时器分辨率提到 1ms：高精度等待定时器在部分机器上仍会被
+    // 15.625ms 节拍合并唤醒，实测速率在 30~70 之间跳；停止时恢复。
+    g_hiRes = timeBeginPeriod(1) == TIMERR_NOERROR;
     ResetEvent(g_evStop);
     ResetEvent(g_evWake);
     g_runFlag = 1;
@@ -1629,13 +1699,22 @@ static void StopClicking(bool writeLog) {
         g_hClickThread = NULL;
     }
     if (g_hiRes) { timeEndPeriod(1); g_hiRes = false; }
-    if (writeLog) {
+    {
         ULONGLONG dur = GetTickCount64() - g_startTick;
-        wchar_t cnt[40], d[24], msg[128];
-        FormatCount(ReadCount(), cnt);
-        FormatDuration(dur, d);
-        wsprintfW(msg, L"停止 · 本次 %s 次 · 用时 %s", cnt, d);
-        AddLog(msg);
+        g_lastRunMs = dur;
+        LONGLONG runCount = ReadCount() - g_runStartCount;
+        if (dur >= 500)
+            g_cpsTenths = (int)((runCount * 10000 + (LONGLONG)dur / 2) / (LONGLONG)dur);
+        if (writeLog) {
+            wchar_t cnt[40], d[24], msg[160];
+            FormatCount(runCount, cnt);
+            FormatDuration(dur, d);
+            if (g_cpsTenths >= 0)
+                wsprintfW(msg, L"停止 · 本次 %s 次 · 用时 %s · 实测 %d.%d 次/秒", cnt, d, g_cpsTenths / 10, g_cpsTenths % 10);
+            else
+                wsprintfW(msg, L"停止 · 本次 %s 次 · 用时 %s", cnt, d);
+            AddLog(msg);
+        }
     }
     g_shownCount = ReadCount();
     UpdateRunUI();
@@ -1656,18 +1735,8 @@ static void ChangeMouseButton(DWORD mb) {
 }
 
 static void ApplyIntervalRuntime(void) {
-    DWORD ms = CalcIntervalMs(g_set.unit, g_set.milli);
-    InterlockedExchange(&g_intervalMs, (LONG)ms);
-    if (g_runFlag) {
-        bool needHi = ms < 20;
-        if (needHi && !g_hiRes) {
-            if (timeBeginPeriod(1) == TIMERR_NOERROR) g_hiRes = true;
-        } else if (!needHi && g_hiRes) {
-            timeEndPeriod(1);
-            g_hiRes = false;
-        }
-        SetEvent(g_evWake);
-    }
+    InterlockedExchange64(&g_intervalUs, CalcIntervalUs(g_set.unit, g_set.milli));
+    if (g_runFlag) SetEvent(g_evWake);
     if (g_hwnd) InvalidateRect(g_hwnd, &g_L.banner, FALSE);
 }
 
@@ -2522,9 +2591,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_TIMER:
         if (wParam == TIMER_COUNT) {
             LONGLONG c = ReadCount();
-            if (c != g_shownCount) {
+            if (IsRunning()) {
+                UpdateCpsSample(GetTickCount64(), c);
                 g_shownCount = c;
-                RECT r = { g_L.banner.right - S(220), 0, g_L.banner.right, g_L.banner.bottom };
+                RECT r = { g_L.banner.right - S(240), 0, g_L.banner.right, g_L.banner.bottom };
+                InvalidateRect(hwnd, &r, FALSE);   // 计数、实测速率、运行时长一起刷新
+            } else if (c != g_shownCount) {
+                g_shownCount = c;
+                RECT r = { g_L.banner.right - S(240), 0, g_L.banner.right, g_L.banner.bottom };
                 InvalidateRect(hwnd, &r, FALSE);
             }
             return 0;
@@ -2725,7 +2799,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
     InitIniPath();
     LoadSettings();
-    g_intervalMs = (LONG)CalcIntervalMs(g_set.unit, g_set.milli);
+    g_intervalUs = CalcIntervalUs(g_set.unit, g_set.milli);
     g_mouseBtn = (LONG)g_set.mouse;
     g_unitSel = (int)g_set.unit;
     InitTrayApi();
