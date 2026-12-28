@@ -2685,6 +2685,36 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+// 计算启动位置：把指定外框尺寸的窗口摆到显示器工作区（去掉任务栏）正中间。
+// 多显示器时以鼠标当前所在的那块屏为准，取不到则退回主屏；窗口比工作区还大时贴左上角。
+static void CalcCenteredPos(int w, int h, int* px, int* py) {
+    RECT wa;
+    bool got = false;
+    POINT pt;
+    if (GetCursorPos(&pt)) {
+        HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+        MONITORINFO mi;
+        mi.cbSize = sizeof(mi);
+        if (mon && GetMonitorInfoW(mon, &mi)) {
+            wa = mi.rcWork;
+            got = true;
+        }
+    }
+    if (!got && !SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+        wa.left = 0; wa.top = 0;
+        wa.right = GetSystemMetrics(SM_CXSCREEN);
+        wa.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
+    int x = wa.left + (wa.right - wa.left - w) / 2;
+    int y = wa.top + (wa.bottom - wa.top - h) / 2;
+    if (x + w > wa.right) x = wa.right - w;
+    if (y + h > wa.bottom) y = wa.bottom - h;
+    if (x < wa.left) x = wa.left;
+    if (y < wa.top) y = wa.top;
+    *px = x;
+    *py = y;
+}
+
 // ---------------------------------------------------------------- 单实例 / 入口
 
 static void BringExistingInstance(void) {
@@ -2757,8 +2787,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     g_dpi = 144;
 
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    int winX = 0, winY = 0;
+    CalcCenteredPos(618, 600, &winX, &winY);
     HWND hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, kWinClass, kAppTitle, style,
-        CW_USEDEFAULT, CW_USEDEFAULT, 618, 600, NULL, NULL, hInst, NULL);
+        winX, winY, 618, 600, NULL, NULL, hInst, NULL);
     if (!hwnd) return 1;
 
     CreateFontsOnly();
