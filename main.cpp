@@ -31,13 +31,14 @@
 #define IDC_BTN_START     1005
 #define IDC_BTN_STOP      1006
 #define IDC_EDIT_INTERVAL 1007
-#define IDC_COMBO_UNIT    1008   // 单位选择框（原生 BUTTON 自绘，外观与输入域同款）
 #define IDC_LIST_LOG      1009
 #define IDC_EDIT_CAP      1010
 #define IDC_BTN_AUTO0     1011
 #define IDC_BTN_AUTO1     1012
 #define IDC_BTN_AUTO2     1013
 #define IDC_EDIT_AUTO     1014
+#define IDC_BTN_UNIT0     1015
+#define IDC_BTN_UNIT1     1016
 
 #define ID_HK_START 1
 #define ID_HK_STOP  2
@@ -51,8 +52,6 @@
 static const int kFlashMs = 420;    // 运行中图标两态轮换间隔（灰籽/亮籽交替闪）
 
 #define WM_APP_KEY (WM_APP + 1)
-#define WM_APP_UNITOPEN (WM_APP + 2)
-#define WM_APP_UNITKILL (WM_APP + 3)
 #define WM_APP_TRAY     (WM_APP + 4)
 #define WM_APP_AUTOSTOP (WM_APP + 5)
 
@@ -149,8 +148,8 @@ struct Settings {
 
 struct Layout {
     RECT banner, mainBtn, row1, row2, row3, row4;
-    RECT seg[3], segAuto[3];
-    RECT editFrame, combo, keyStart, keyStop, autoEditFrame, logFrame, logIn, bottom;
+    RECT seg[3], segAuto[3], segUnit[2];
+    RECT editFrame, keyStart, keyStop, autoEditFrame, logFrame, logIn, bottom;
     int padX, labelW, ctrlX, logItemH, cw, ch;
 };
 
@@ -175,23 +174,19 @@ static HWND g_hBtnAuto[3];
 static HWND g_hEditAuto;
 static HWND g_hBtnStart, g_hBtnStop;
 static HWND g_hEditInterval, g_hLog, g_hEditCap;
-static HWND g_hUnitBtn, g_hUnitList;         // 单位选择框 + 弹出列表
-static bool g_unitOpen = false;
-static ULONGLONG g_unitCloseTick = 0;
-static WNDPROC g_oldEditProc, g_oldCapProc, g_oldListProc;
-static WNDPROC g_oldSegProc[6];             // 分段单选（左键/中键/右键）子类化
+static HWND g_hBtnUnit[2];                   // 间隔单位单选（次/秒 / 秒/次）
+static WNDPROC g_oldEditProc, g_oldCapProc;
+static WNDPROC g_oldSegProc[8];             // 分段单选（左键/中键/右键）子类化
 static int g_segHover = -1;                 // 当前悬停段
 static LRESULT CALLBACK IntervalEditProc(HWND h, UINT m, WPARAM w, LPARAM l);
 static LRESULT CALLBACK AutoEditProc(HWND h, UINT m, WPARAM w, LPARAM l);
 static WNDPROC g_oldAutoProc;
 static bool g_autoFocus = false, g_autoErr = false;
 static LRESULT CALLBACK CapEditProc(HWND h, UINT m, WPARAM w, LPARAM l);
-static LRESULT CALLBACK UnitListProc(HWND h, UINT m, WPARAM w, LPARAM l);
 static LRESULT CALLBACK SegBtnProc(HWND h, UINT m, WPARAM w, LPARAM l);
 static RECT FieldEditRect(const RECT& outer);
 static RECT IntervalEditRect(const RECT& outer);
-static RECT AutoEditRect(const RECT& outer);
-static void CloseUnitList(void);
+static RECT SuffixEditRect(const RECT& outer);
 static void CancelCapture(bool hint);
 static void TrayAddOrUpdate(void);
 static void TrayRemove(void);
@@ -814,8 +809,16 @@ static void RecalcLayout(void) {
 
     // 三行控件统一高度：分段单选、间隔输入框、单位下拉框、改键按钮与捕获框全部同高
     const int rowH = S(30);
-    int editW = S(72), comboW = S(82), gap2 = S(6);
-    L.editFrame = { L.ctrlX, L.row2.top, L.ctrlX + editW, L.row2.top + rowH };
+    {
+        int unitSegW = S(190), uw = unitSegW / 2;
+        for (int i = 0; i < 2; ++i) {
+            L.segUnit[i].left = L.ctrlX + i * uw;
+            L.segUnit[i].top = L.row2.top;
+            L.segUnit[i].right = (i == 1) ? L.ctrlX + unitSegW : L.ctrlX + (i + 1) * uw;
+            L.segUnit[i].bottom = L.row2.bottom;
+        }
+        L.editFrame = { L.ctrlX + unitSegW + S(6), L.row2.top, cw - padX, L.row2.bottom };
+    }
 
     int kw = (ctrlW - S(6)) / 2;
     L.keyStart.left = L.ctrlX; L.keyStart.top = L.row3.top; L.keyStart.right = L.ctrlX + kw; L.keyStart.bottom = L.row3.bottom;
@@ -858,15 +861,12 @@ static void RecalcLayout(void) {
         MoveWindow(g_hBtnStart, L.keyStart.left, L.keyStart.top, L.keyStart.right - L.keyStart.left, L.keyStart.bottom - L.keyStart.top, TRUE);
         MoveWindow(g_hBtnStop, L.keyStop.left, L.keyStop.top, L.keyStop.right - L.keyStop.left, L.keyStop.bottom - L.keyStop.top, TRUE);
     }
-    // 单位选择框与间隔输入框同一行、同顶、同高
-    int comboX = L.ctrlX + editW + gap2;
-    L.combo = { comboX, L.row2.top, comboX + comboW, L.row2.top + rowH };
-    if (g_hUnitBtn) {
-        MoveWindow(g_hUnitBtn, L.combo.left, L.combo.top, comboW, rowH, TRUE);
+    for (int i = 0; i < 2; ++i) {
+        if (g_hBtnUnit[i]) MoveWindow(g_hBtnUnit[i], L.segUnit[i].left, L.segUnit[i].top,
+            L.segUnit[i].right - L.segUnit[i].left, L.segUnit[i].bottom - L.segUnit[i].top, TRUE);
     }
-    if (g_unitOpen) CloseUnitList();
     if (g_hEditInterval) {
-        RECT ef = IntervalEditRect(L.editFrame);
+        RECT ef = SuffixEditRect(L.editFrame);
         MoveWindow(g_hEditInterval, ef.left, ef.top, ef.right - ef.left, ef.bottom - ef.top, TRUE);
     }
     for (int i = 0; i < 3; ++i) {
@@ -874,7 +874,7 @@ static void RecalcLayout(void) {
             L.segAuto[i].right - L.segAuto[i].left, L.segAuto[i].bottom - L.segAuto[i].top, TRUE);
     }
     if (g_hEditAuto) {
-        RECT ef = AutoEditRect(L.autoEditFrame);
+        RECT ef = SuffixEditRect(L.autoEditFrame);
         MoveWindow(g_hEditAuto, ef.left, ef.top, ef.right - ef.left, ef.bottom - ef.top, TRUE);
     }
     if (g_hLog) {
@@ -963,8 +963,8 @@ static RECT IntervalEditRect(const RECT& outer) {
     r.left = outer.left + S(9);
     return r;
 }
-// 自动停止数值框：右侧留出单位（次 / 分钟）的位置，数字不会压到单位上
-static RECT AutoEditRect(const RECT& outer) {
+// 带单位后缀的数值框：右侧留出单位位置，数字不会压到单位上
+static RECT SuffixEditRect(const RECT& outer) {
     RECT r = IntervalEditRect(outer);
     r.right = outer.right - S(38);
     return r;
@@ -1149,6 +1149,14 @@ static void PaintAll(HDC dc) {
     const bool locked = IsRunning();
     int editLook = locked ? FL_LOCKED : (g_intervalErr ? FL_ERR : (g_editFocus ? FL_FOCUS : FL_NORMAL));
     DrawFieldChrome(dc, g_L.editFrame, editLook);
+    {
+        SelectObject(dc, g_fSmall);
+        SetTextColor(dc, locked ? kLockText : (g_intervalErr ? kErr : kTextGray));
+        RECT ur = { g_L.editFrame.right - S(38), g_L.editFrame.top,
+                    g_L.editFrame.right - S(9), g_L.editFrame.bottom };
+        DrawTextW(dc, UnitName((DWORD)g_unitSel), -1, &ur,
+                  DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
     int autoLook = (locked || g_set.autoMode == 0) ? FL_LOCKED
                  : (g_autoErr ? FL_ERR : (g_autoFocus ? FL_FOCUS : FL_NORMAL));
     DrawFieldChrome(dc, g_L.autoEditFrame, autoLook);
@@ -1163,15 +1171,6 @@ static void PaintAll(HDC dc) {
     if (g_cap.active) {
         const RECT& cr = (g_cap.target == 0) ? g_L.keyStart : g_L.keyStop;
         DrawFieldChrome(dc, cr, g_cap.err ? FL_ERR : FL_WAIT);
-    }
-
-    // ---- 间隔错误红字（紧跟下拉框右侧；运行中设置已锁定，不显示正在编辑的报错）
-    if (g_intervalErr && !locked) {
-        const wchar_t* ht = (g_unitSel == 2) ? L"输入错误，范围0.1 - 1000" : L"输入错误，范围0.1 - 3600";
-        SelectObject(dc, g_fSmall);
-        SetTextColor(dc, kErr);
-        RECT hr = { g_L.combo.right + S(6), g_L.row2.top, g_L.cw - g_L.padX, g_L.row2.bottom };
-        DrawTextW(dc, ht, -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
 
     // ---- 底栏
@@ -1210,33 +1209,6 @@ static void DrawLogItem(HDC dc, const DRAWITEMSTRUCT* dis) {
     SelectObject(dc, of);
 }
 
-// 单位选择框（自绘按钮）：外框与输入域/原生按钮同一套；左侧文字 + 右侧细 chevron
-static void DrawUnitField(HDC dc, const DRAWITEMSTRUCT* dis) {
-    RECT r = dis->rcItem;
-    const bool disab = (dis->itemState & ODS_DISABLED) != 0;
-    int look = FL_NORMAL;
-    if (disab) look = FL_LOCKED;
-    else if (dis->itemState & ODS_SELECTED) look = FL_DOWN;
-    else if (g_unitOpen || (dis->itemState & ODS_FOCUS)) look = FL_FOCUS;
-    DrawFieldChrome(dc, r, look);
-
-    SetBkMode(dc, TRANSPARENT);
-    HGDIOBJ of = SelectObject(dc, g_fBase);
-    SetTextColor(dc, disab ? kLockText : kInk);
-    RECT tr = { r.left + S(11), r.top, r.right - S(26), r.bottom };
-    DrawTextW(dc, UnitName((DWORD)g_unitSel), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    int cx = r.right - S(17), cy = (r.top + r.bottom) / 2 + S(1);
-    int dx = S(5), dy = S(3);
-    HPEN pen = CreatePen(PS_SOLID, S(1), disab ? RGB(172, 172, 172) : RGB(70, 70, 70));
-    HGDIOBJ op = SelectObject(dc, pen);
-    POINT pts[3] = { { cx - dx, cy - dy }, { cx, cy + dy }, { cx + dx, cy - dy } };
-    Polyline(dc, pts, 3);
-    SelectObject(dc, op);
-    DeleteObject(pen);
-    SelectObject(dc, of);
-}
-
 // 分段单选（左键/中键/右键）整组绘制：参考 Element / Ant Design 的实心分段单选。
 // 整组共用一圈圆角外框，未选段白底，段间 1px 灰竖线；选中段整格填充主色（上下左右整圈蓝边
 // 由填充本身形成，不再只是左右两条线）+ 白色粗体字；未选段悬停/按下为浅蓝底 + 蓝字。
@@ -1246,31 +1218,34 @@ static int SegIndex(HWND h) {
     if (h == g_hBtnMid) return 1;
     if (h == g_hBtnRight) return 2;
     for (int i = 0; i < 3; ++i) if (h == g_hBtnAuto[i]) return 3 + i;
+    for (int i = 0; i < 2; ++i) if (h == g_hBtnUnit[i]) return 6 + i;
     return -1;
 }
 
 static HWND SegHwnd(int idx) {
     if (idx >= 0 && idx <= 2) return idx == 0 ? g_hBtnLeft : (idx == 1 ? g_hBtnMid : g_hBtnRight);
     if (idx >= 3 && idx <= 5) return g_hBtnAuto[idx - 3];
+    if (idx >= 6 && idx <= 7) return g_hBtnUnit[idx - 6];
     return NULL;
 }
 
 static void DrawSegButton(HDC dc, int idx, bool hover, bool pushed, bool disabled) {
     const int rad = S(4);
-    const RECT* segs = (idx >= 3) ? g_L.segAuto : g_L.seg;   // 两组分段共用一套绘制
-    const int local = idx % 3;
+    const RECT* segs = (idx >= 6) ? g_L.segUnit : (idx >= 3) ? g_L.segAuto : g_L.seg;
+    const int segCount = (idx >= 6) ? 2 : 3;
+    const int local = (idx >= 6) ? idx - 6 : idx % 3;
     RECT own = segs[local];
     int ox = own.left, oy = own.top;
     RECT cell = { 0, 0, own.right - own.left, own.bottom - own.top };
     // 整组几何平移到本段坐标系
     RECT G = { segs[0].left - ox, segs[0].top - oy,
-               segs[2].right - ox, segs[2].bottom - oy };
+               segs[segCount - 1].right - ox, segs[segCount - 1].bottom - oy };
 
     // 先把本段窗口铺成父窗口底色，圆角外侧的角落不能留旧像素
     FillRect(dc, &cell, g_brFace);
     DrawFieldChrome(dc, G, disabled ? FL_LOCKED : FL_NORMAL);
 
-    int selIdx = (idx >= 3) ? (int)g_set.autoMode : (int)g_set.mouse;
+    int selIdx = (idx >= 6) ? (g_unitSel == 2 ? 0 : 1) : (idx >= 3) ? (int)g_set.autoMode : (int)g_set.mouse;
     bool sel = (selIdx == local);
 
     // 整组内区（跳过 1px 柔边 + 1px 边线）∩ 本段
@@ -1322,7 +1297,7 @@ static void DrawSegButton(HDC dc, int idx, bool hover, bool pushed, bool disable
         }
     }
 
-    static const wchar_t* kLabels[6] = { L"左键", L"中键", L"右键", L"不限", L"次数", L"时长" };
+    static const wchar_t* kLabels[8] = { L"左键", L"中键", L"右键", L"不限", L"次数", L"时长", L"次/秒", L"秒/次" };
     SetBkMode(dc, TRANSPARENT);
     SelectObject(dc, sel ? g_fBold : g_fBase);
     SetTextColor(dc, sel ? RGB(255, 255, 255) : (disabled ? kLockSegText : ((hover || pushed) ? kAccent : kInk)));
@@ -1334,30 +1309,8 @@ static void DrawSegButton(HDC dc, int idx, bool hover, bool pushed, bool disable
     DeleteObject(rgnInner);
 }
 
-// 单位弹出列表项：白底，选中项浅蓝底（与输入域聚焦色一致）
-static void DrawUnitItem(HDC dc, const DRAWITEMSTRUCT* dis) {
-    RECT r = dis->rcItem;
-    bool sel = (dis->itemState & ODS_SELECTED) != 0;
-    FillRect(dc, &r, sel ? g_brFieldFocus : g_brWhite);
-    if (dis->itemID == (UINT)-1) return;
-    wchar_t buf[32];
-    int n = (int)SendMessageW(dis->hwndItem, LB_GETTEXT, dis->itemID, (LPARAM)buf);
-    if (n <= 0) return;
-    SelectObject(dc, g_fBase);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, kInk);
-    RECT tr = { r.left + S(10), r.top, r.right - S(4), r.bottom };
-    DrawTextW(dc, buf, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-}
-
 static void DrawOwnerItem(HDC dc, const DRAWITEMSTRUCT* dis) {
-    if (dis->CtlType == ODT_LISTBOX && dis->CtlID == IDC_LIST_LOG) {
-        DrawLogItem(dc, dis);
-    } else if (dis->CtlType == ODT_LISTBOX && dis->hwndItem == g_hUnitList) {
-        DrawUnitItem(dc, dis);
-    } else if (dis->CtlType == ODT_BUTTON && dis->CtlID == IDC_COMBO_UNIT) {
-        DrawUnitField(dc, dis);
-    }
+    if (dis->CtlType == ODT_LISTBOX && dis->CtlID == IDC_LIST_LOG) DrawLogItem(dc, dis);
 }
 
 // ---------------------------------------------------------------- 控件创建
@@ -1399,26 +1352,21 @@ static void CreateControls(void) {
     if (g_hBtnRight) SendMessageW(g_hBtnRight, WM_SETFONT, (WPARAM)g_fBase, FALSE);
 
     // 输入框去掉系统边框，外框由父窗口统一绘制（与原生下拉框同高、同底色、同边线）
-    g_hEditInterval = MakeCtrl(L"EDIT", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP, IDC_EDIT_INTERVAL, IntervalEditRect(g_L.editFrame), g_hwnd);
+    g_hEditInterval = MakeCtrl(L"EDIT", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP, IDC_EDIT_INTERVAL, SuffixEditRect(g_L.editFrame), g_hwnd);
     if (g_hEditInterval) {
         g_oldEditProc = (WNDPROC)SetWindowLongPtrW(g_hEditInterval, GWLP_WNDPROC, (LONG_PTR)IntervalEditProc);
         SendMessageW(g_hEditInterval, EM_SETLIMITTEXT, 10, 0);
         SendMessageW(g_hEditInterval, WM_SETFONT, (WPARAM)g_fBase, FALSE);
     }
 
-    // 单位选择框：原生 BUTTON 改自绘（外观与输入域/原生按钮同一套），点开弹出原生 LISTBOX
-    g_hUnitBtn = MakeCtrl(L"BUTTON", BS_OWNERDRAW | WS_TABSTOP, IDC_COMBO_UNIT, g_L.combo, g_hwnd);
-    // 顶层弹出窗口不能把控件 ID 当菜单句柄传，这里菜单传 NULL，后续按 hwndItem 识别
-    g_hUnitList = CreateWindowExW(WS_EX_TOOLWINDOW, L"LISTBOX", L"",
-        WS_POPUP | WS_BORDER | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
-        0, 0, 10, 10, g_hwnd, NULL, g_hInst, NULL);
-    if (g_hUnitList) {
-        SendMessageW(g_hUnitList, WM_SETFONT, (WPARAM)g_fBase, FALSE);
-        SendMessageW(g_hUnitList, LB_ADDSTRING, 0, (LPARAM)L"次/秒");
-        SendMessageW(g_hUnitList, LB_ADDSTRING, 0, (LPARAM)L"秒/次");
-        g_oldListProc = (WNDPROC)SetWindowLongPtrW(g_hUnitList, GWLP_WNDPROC, (LONG_PTR)UnitListProc);
+    for (int i = 0; i < 2; ++i) {
+        DWORD st = BS_AUTORADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP | (i == 0 ? WS_GROUP : 0);
+        g_hBtnUnit[i] = MakeCtrl(L"BUTTON", st, IDC_BTN_UNIT0 + i, g_L.segUnit[i], g_hwnd);
+        if (g_hBtnUnit[i]) {
+            g_oldSegProc[6 + i] = (WNDPROC)SetWindowLongPtrW(g_hBtnUnit[i], GWLP_WNDPROC, (LONG_PTR)SegBtnProc);
+            SendMessageW(g_hBtnUnit[i], WM_SETFONT, (WPARAM)g_fBase, FALSE);
+        }
     }
-
     for (int i = 0; i < 3; ++i) {
         DWORD st = BS_AUTORADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP | (i == 0 ? WS_GROUP : 0);
         g_hBtnAuto[i] = MakeCtrl(L"BUTTON", st, IDC_BTN_AUTO0 + i, g_L.segAuto[i], g_hwnd);
@@ -1428,7 +1376,7 @@ static void CreateControls(void) {
         }
     }
     g_hEditAuto = MakeCtrl(L"EDIT", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP, IDC_EDIT_AUTO,
-                           AutoEditRect(g_L.autoEditFrame), g_hwnd);
+                           SuffixEditRect(g_L.autoEditFrame), g_hwnd);
     if (g_hEditAuto) {
         g_oldAutoProc = (WNDPROC)SetWindowLongPtrW(g_hEditAuto, GWLP_WNDPROC, (LONG_PTR)AutoEditProc);
         SendMessageW(g_hEditAuto, EM_SETLIMITTEXT, 7, 0);
@@ -1576,6 +1524,13 @@ static void UpdateSegmentButtons(void) {
         SendMessageW(bs[i], BM_SETCHECK, sel ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(bs[i], WM_SETFONT, (WPARAM)(sel ? g_fBold : g_fBase), TRUE);
         InvalidateRect(bs[i], NULL, FALSE);
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (!g_hBtnUnit[i]) continue;
+        bool sel = ((g_unitSel == 2 ? 0 : 1) == i);
+        SendMessageW(g_hBtnUnit[i], BM_SETCHECK, sel ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(g_hBtnUnit[i], WM_SETFONT, (WPARAM)(sel ? g_fBold : g_fBase), TRUE);
+        InvalidateRect(g_hBtnUnit[i], NULL, FALSE);
     }
     for (int i = 0; i < 3; ++i) {
         if (!g_hBtnAuto[i]) continue;
@@ -1731,21 +1686,20 @@ static void StartBannerAnim(bool run) {
 // 控件本身变灰锁定、外观同步换成禁用态；停止后恢复可编辑。
 static void UpdateSettingsLock(void) {
     const bool lock = IsRunning();
-    HWND hs[10] = { g_hEditInterval, g_hUnitBtn, g_hBtnStart, g_hBtnStop, g_hBtnLeft, g_hBtnMid, g_hBtnRight,
-                    g_hBtnAuto[0], g_hBtnAuto[1], g_hBtnAuto[2] };
-    for (int i = 0; i < 10; ++i) {
+    HWND hs[11] = { g_hEditInterval, g_hBtnUnit[0], g_hBtnUnit[1], g_hBtnStart, g_hBtnStop,
+                    g_hBtnLeft, g_hBtnMid, g_hBtnRight, g_hBtnAuto[0], g_hBtnAuto[1], g_hBtnAuto[2] };
+    for (int i = 0; i < 11; ++i) {
         if (hs[i] && ((IsWindowEnabled(hs[i]) != FALSE) == lock)) EnableWindow(hs[i], lock ? FALSE : TRUE);
     }
     if (lock) {
         g_segHover = -1;
-        if (g_unitOpen) CloseUnitList();
     }
     if (!g_hwnd) return;
     // 父窗口自绘的外框与各子控件一起刷新为锁定/解锁外观
     InvalidateRect(g_hwnd, &g_L.row1, FALSE);
     InvalidateRect(g_hwnd, &g_L.row2, FALSE);
     if (g_hEditInterval) InvalidateRect(g_hEditInterval, NULL, TRUE);
-    if (g_hUnitBtn) InvalidateRect(g_hUnitBtn, NULL, TRUE);
+    for (int i = 0; i < 2; ++i) if (g_hBtnUnit[i]) InvalidateRect(g_hBtnUnit[i], NULL, TRUE);
     if (g_hBtnStart) InvalidateRect(g_hBtnStart, NULL, TRUE);
     if (g_hBtnStop) InvalidateRect(g_hBtnStop, NULL, TRUE);
     HWND seg[3] = { g_hBtnLeft, g_hBtnMid, g_hBtnRight };
@@ -1993,65 +1947,12 @@ static void ValidateInterval(bool /*fromUnitSwitch*/) {
     }
 }
 
-// ---------------------------------------------------------------- 单位弹出列表
-
-static void CloseUnitList(void) {
-    if (!g_unitOpen) return;
-    g_unitOpen = false;
-    g_unitCloseTick = GetTickCount64();
-    if (g_hUnitList) ShowWindow(g_hUnitList, SW_HIDE);
-    if (g_hUnitBtn) InvalidateRect(g_hUnitBtn, NULL, TRUE);
-}
-
-static void CommitUnitChoice(void) {
-    if (!g_unitOpen) return;
-    int sel = g_hUnitList ? (int)SendMessageW(g_hUnitList, LB_GETCURSEL, 0, 0) : -1;
-    CloseUnitList();
-    if (g_hUnitBtn) SetFocus(g_hUnitBtn);
-    if (sel < 0) return;
-    int u = (sel == 1) ? 1 : 2;
-    if (u == g_unitSel) return;
-    g_unitSel = u;
+static void ChangeUnit(int unit) {
+    if (IsRunning() || unit == g_unitSel) return;   // 运行中设置锁定
+    g_unitSel = unit;
+    UpdateSegmentButtons();
     ValidateInterval(true);
-    if (g_hUnitBtn) InvalidateRect(g_hUnitBtn, NULL, TRUE);
-}
-
-static void OpenUnitList(void) {
-    if (!g_hUnitList || g_unitOpen) return;
-    int sel = (g_unitSel == 1) ? 1 : 0;
-    int itemH = S(26);
-    RECT b = g_L.combo;
-    POINT pt = { b.left, b.bottom + S(2) };
-    ClientToScreen(g_hwnd, &pt);
-    g_unitOpen = true;
-    SendMessageW(g_hUnitList, LB_SETCURSEL, sel, 0);
-    SetWindowPos(g_hUnitList, HWND_TOPMOST, pt.x, pt.y, b.right - b.left, itemH * 2 + S(1),
-        SWP_SHOWWINDOW | SWP_NOACTIVATE);
-    if (g_hUnitBtn) InvalidateRect(g_hUnitBtn, NULL, TRUE);
-    SetFocus(g_hUnitList);
-}
-
-static LRESULT CALLBACK UnitListProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_KEYDOWN) {
-        if (w == VK_RETURN) { CommitUnitChoice(); return 0; }
-        if (w == VK_ESCAPE || w == VK_F4) {
-            CloseUnitList();
-            if (g_hUnitBtn) SetFocus(g_hUnitBtn);
-            return 0;
-        }
-    }
-    if (m == WM_LBUTTONUP) {
-        LRESULT r = CallWindowProcW(g_oldListProc, h, m, w, l);
-        CommitUnitChoice();
-        return r;
-    }
-    if (m == WM_KILLFOCUS) {
-        // 焦点可能只是交给选择框（再次点击收起），延后到消息队列里确认，避免误关
-        LRESULT r = CallWindowProcW(g_oldListProc, h, m, w, l);
-        if (g_unitOpen) PostMessageW(g_hwnd, WM_APP_UNITKILL, 0, 0);
-        return r;
-    }
-    return CallWindowProcW(g_oldListProc, h, m, w, l);
+    if (g_hwnd) InvalidateRect(g_hwnd, &g_L.row2, FALSE);
 }
 
 // ---------------------------------------------------------------- 输入框子类化
@@ -2538,8 +2439,7 @@ static void ChangeDpi(int dpi) {
     CreateFontsOnly();
     if (g_hEditInterval) SendMessageW(g_hEditInterval, WM_SETFONT, (WPARAM)g_fBase, TRUE);
     if (g_hEditAuto) SendMessageW(g_hEditAuto, WM_SETFONT, (WPARAM)g_fBase, TRUE);
-    if (g_hUnitBtn) InvalidateRect(g_hUnitBtn, NULL, TRUE);
-    if (g_hUnitList) SendMessageW(g_hUnitList, WM_SETFONT, (WPARAM)g_fBase, TRUE);
+    for (int i = 0; i < 2; ++i) if (g_hBtnUnit[i]) InvalidateRect(g_hBtnUnit[i], NULL, TRUE);
     if (g_hEditCap) SendMessageW(g_hEditCap, WM_SETFONT, (WPARAM)g_fBase, TRUE);
     if (g_hBtnMain) SendMessageW(g_hBtnMain, WM_SETFONT, (WPARAM)g_fBold, TRUE);
     if (g_hBtnStart) SendMessageW(g_hBtnStart, WM_SETFONT, (WPARAM)g_fBase, TRUE);
@@ -2611,18 +2511,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             RecalcLayout();
             InvalidateRect(hwnd, NULL, FALSE);
         }
-        return 0;
-
-    case WM_MOVE:
-        if (g_unitOpen) CloseUnitList();
-        return 0;
-
-    case WM_APP_UNITOPEN:
-        if (!g_unitOpen) OpenUnitList();
-        return 0;
-
-    case WM_APP_UNITKILL:
-        if (g_unitOpen && GetFocus() != g_hUnitList) CloseUnitList();
         return 0;
 
     case WM_ERASEBKGND:
@@ -2742,13 +2630,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (!g_suppressEdit && !IsRunning()) ValidateInterval(false);
             return 0;
         }
-        if (id == IDC_COMBO_UNIT && code == BN_CLICKED) {
-            if (IsRunning()) return 0;
-            if (g_unitOpen) { CloseUnitList(); return 0; }
-            // 列表刚因焦点落到按钮上而收起时，这次点击视为“收起”，不再重新展开
-            if (g_unitCloseTick && GetTickCount64() - g_unitCloseTick < 250) { g_unitCloseTick = 0; return 0; }
-            // 延后到按钮点击处理结束后再展开，避免按钮把焦点抢回去
-            PostMessageW(hwnd, WM_APP_UNITOPEN, 0, 0);
+        if (id >= IDC_BTN_UNIT0 && id <= IDC_BTN_UNIT1 && code == BN_CLICKED) {
+            ChangeUnit(id == IDC_BTN_UNIT0 ? 2 : 1);
             return 0;
         }
         if (id == IDC_EDIT_CAP && code == EN_KILLFOCUS) {
@@ -2880,21 +2763,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_GETDPISCALEDSIZE: {
-        // 跨显示器时按新 DPI 给外框尺寸：逻辑尺寸 412×400（100% 时 412×400，150% 时 618×600）
+        // 跨显示器时按新 DPI 给外框尺寸：逻辑尺寸 412×439（100% 时 412×439，150% 时 618×659）
         SIZE* sz = (SIZE*)lParam;
         int ndpi = (int)wParam;
-        if (sz && ndpi >= 48) { sz->cx = MulDiv(412, ndpi, 96); sz->cy = MulDiv(400, ndpi, 96); }
+        if (sz && ndpi >= 48) { sz->cx = MulDiv(412, ndpi, 96); sz->cy = MulDiv(439, ndpi, 96); }
         return TRUE;
     }
 
     case WM_DPICHANGED: {
-        // 跟随系统 DPI：换字体、按逻辑尺寸 412×400 缩放外框、重排控件
+        // 跟随系统 DPI：换字体、按逻辑尺寸 412×439 缩放外框、重排控件
         if (g_cap.active) CancelCapture(false);
         int ndpi = (int)LOWORD(wParam);
         if (ndpi >= 48 && ndpi != g_dpi) ChangeDpi(ndpi);
         const RECT* pr = (const RECT*)lParam;
         int nx = pr ? pr->left : 0, ny = pr ? pr->top : 0;
-        SetWindowPos(hwnd, NULL, nx, ny, S(412), S(400), SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, NULL, nx, ny, S(412), S(439), SWP_NOZORDER | SWP_NOACTIVATE);
         RecalcLayout();
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
@@ -3042,12 +2925,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wc.lpszClassName = kWinClass;
     RegisterClassExW(&wc);
 
-    // 跟随系统 DPI：逻辑尺寸 412×400，100% 时外框 412×400，150% 时 618×600
+    // 跟随系统 DPI：逻辑尺寸 412×439，100% 时外框 412×439，150% 时 618×659
     g_dpi = pGetDpiForSystem ? (int)pGetDpiForSystem() : 96;
     if (g_dpi < 48) g_dpi = 96;
 
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    int winW = S(412), winH = S(400);
+    int winW = S(412), winH = S(439);
     int winX = 0, winY = 0;
     CalcCenteredPos(winW, winH, &winX, &winY);   // 每次启动居中打开，不记位置
     HWND hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, kWinClass, kAppTitle, style,
@@ -3059,7 +2942,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         int wdpi = (int)pGetDpiForWindow(hwnd);
         if (wdpi >= 48 && wdpi != g_dpi) {
             g_dpi = wdpi;
-            SetWindowPos(hwnd, NULL, winX, winY, S(412), S(400), SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(hwnd, NULL, winX, winY, S(412), S(439), SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
 
