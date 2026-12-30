@@ -183,7 +183,7 @@ static void TrayAddOrUpdate(void);
 static void TrayRemove(void);
 
 // 字体 / 画刷
-static HFONT g_fBase, g_fBold, g_fSmall, g_fSmallBold, g_fState, g_fNum;
+static HFONT g_fBase, g_fBold, g_fSmall, g_fSmallBold, g_fState, g_fMetric;
 static HBRUSH g_brFace, g_brWhite, g_brLine;
 static HBRUSH g_brField, g_brFieldFocus, g_brFieldLocked;
 static bool g_editFocus = false;
@@ -741,7 +741,7 @@ static void CreateFontsOnly(void) {
     g_fSmall     = MakeFont(ncm.lfMessageFont, 11, FW_NORMAL);
     g_fSmallBold = MakeFont(ncm.lfMessageFont, 11, FW_BOLD);
     g_fState     = MakeFont(ncm.lfMessageFont, 15, FW_BOLD);
-    g_fNum       = MakeFont(ncm.lfMessageFont, 24, FW_BOLD);
+    g_fMetric    = MakeFont(ncm.lfMessageFont, 13, FW_BOLD);
 }
 
 static void DeleteFonts(HFONT* fs, int n) {
@@ -912,19 +912,6 @@ static RECT IntervalEditRect(const RECT& outer) {
     return r;
 }
 
-static void BuildSummary(wchar_t* out, int cap) {
-    wchar_t k1[80], k2[80], val[24], buf[256];
-    HotkeyName(g_set.startVk, g_set.startMods, k1, 80);
-    HotkeyName(g_set.stopVk, g_set.stopMods, k2, 80);
-    FormatValue(g_set.milli, val);
-    if (g_set.startVk == g_set.stopVk && g_set.startMods == g_set.stopMods) {
-        wsprintfW(buf, L"%s 开始 / 停止 · %s · %s %s", k1, MouseName(g_set.mouse), val, UnitName(g_set.unit));
-    } else {
-        wsprintfW(buf, L"%s 开始 · %s 停止 · %s · %s %s", k1, k2, MouseName(g_set.mouse), val, UnitName(g_set.unit));
-    }
-    lstrcpynW(out, buf, cap);
-}
-
 static void PaintBottom(HDC dc) {
     const RECT& b = g_L.bottom;
     RECT ln = { 0, b.top, b.right, b.top + 1 };
@@ -959,9 +946,8 @@ static void PaintBottom(HDC dc) {
     g_rcLink.bottom = b.bottom;
 }
 
-// 横幅一帧内容（按状态画整套：底色、底边线、圆点、状态字、摘要、本次点击计数）。
-// 左栏上大下小、右栏上小下大；两栏顶边按字形上沿对齐、底边按同一文字基线对齐，
-// 所以左右两栏视觉高度一致、底部齐平。
+// 横幅一帧内容：左栏状态大字（垂直居中），右栏三指标（点击 / 实测 / 时长，
+// 值在上、标签在下）。指标列宽按值与标签的实际文字宽度算。
 static void PaintBannerLayer(HDC dc, bool run, const RECT& clip) {
     const RECT& B = g_L.banner;
     int saved = SaveDC(dc);
@@ -977,84 +963,78 @@ static void PaintBannerLayer(HDC dc, bool run, const RECT& clip) {
     SelectObject(dc, g_fSmall);
     TEXTMETRICW tSmall;
     GetTextMetricsW(dc, &tSmall);
-    SelectObject(dc, g_fNum);
-    TEXTMETRICW tNum;
-    GetTextMetricsW(dc, &tNum);
     SelectObject(dc, fOld);
 
     const int innerTop = B.top, innerBottom = B.bottom - S(1);
-    const int leadDiff = tState.tmInternalLeading - tSmall.tmInternalLeading;   // 让右上小字与左上大字上沿齐平
-    const int maxDesc = tSmall.tmDescent > tNum.tmDescent ? tSmall.tmDescent : tNum.tmDescent;
-    const int gapL = S(2), gapR = S(1);
-    const int leftH  = tState.tmHeight + gapL + tSmall.tmAscent + maxDesc;
-    const int rightH = leadDiff + tSmall.tmHeight + gapR + tNum.tmAscent + maxDesc;
-    const int blockH = leftH > rightH ? leftH : rightH;
-    int stateTop = innerTop + ((innerBottom - innerTop) - blockH) / 2;
-    if (blockH >= innerBottom - innerTop) stateTop = innerTop;
-    const int baseY = stateTop + blockH - maxDesc;     // 左右两栏共用的底线（文字基线）
+    const int gap = S(2);
+    const int blockH = tState.tmHeight + gap + tSmall.tmHeight;
+    int top = innerTop + ((innerBottom - innerTop) - blockH) / 2;
+    if (blockH >= innerBottom - innerTop) top = innerTop;
+    const COLORREF subColor = run ? RGB(62, 106, 62) : RGB(93, 93, 93);
 
-    // 状态前缀：圆角方块（同一形状，仅颜色随状态变：运行 = 绿 / 停止 = 灰）
+    // 状态点（圆点：运行 = 绿 / 停止 = 灰）
     const int dot = S(9);
     const int dotX = g_L.padX;
+    const int stateTop = top + (blockH - tState.tmHeight) / 2;
     const int dotY = stateTop + (tState.tmHeight - dot) / 2;
     {
-        HBRUSH db = CreateSolidBrush(run ? RGB(15, 123, 15) : RGB(124, 124, 124));
+        HBRUSH db = CreateSolidBrush(run ? RGB(21, 155, 21) : RGB(138, 138, 138));
         HGDIOBJ ob = SelectObject(dc, db);
         HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
-        RoundRect(dc, dotX, dotY, dotX + dot, dotY + dot, S(6), S(6));   // 圆角半径 3px
+        Ellipse(dc, dotX, dotY, dotX + dot, dotY + dot);
         SelectObject(dc, ob); SelectObject(dc, op);
         DeleteObject(db);
     }
 
     SetBkMode(dc, TRANSPARENT);
 
-    // 左上：状态大字
-    SelectObject(dc, g_fState);
-    SetTextColor(dc, kInk);
-    RECT sr = { g_L.padX + dot + S(6), stateTop, g_L.cw - S(90), stateTop + tState.tmHeight };
-    DrawTextW(dc, run ? L"运行中" : L"已停止", -1, &sr, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
-
-    // 左下：摘要小字（与右下数字同一基线）
-    wchar_t summary[256];
-    BuildSummary(summary, 256);
-    SelectObject(dc, g_fSmall);
-    SetTextColor(dc, run ? RGB(62, 106, 62) : RGB(93, 93, 93));
-    int smTop = baseY - tSmall.tmAscent;
-    RECT sm = { g_L.padX, smTop, g_L.cw - S(236), smTop + tSmall.tmHeight };
-    DrawTextW(dc, summary, -1, &sm, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-
-    // 右上：实测速率与本次运行时长（与左上大字上沿齐平；从未运行过时显示「本次点击」）
-    SetTextColor(dc, run ? RGB(62, 106, 62) : RGB(93, 93, 93));
-    int capTop = stateTop + leadDiff;
-    RECT capr = { g_L.cw - S(230), capTop, g_L.cw - g_L.padX, capTop + tSmall.tmHeight };
+    // 右栏三指标：先量宽定列，再从右往左排
+    wchar_t cntBuf[48], cpsBuf[24], durBuf[24];
+    FormatCount(ReadCount(), cntBuf);
     if (run || g_lastRunMs > 0) {
-        wchar_t dur[24], cap[64];
-        FormatDuration(run ? (GetTickCount64() - g_startTick) : g_lastRunMs, dur);
-        if (g_cpsTenths >= 0)
-            wsprintfW(cap, L"实测 %d.%d 次/秒 · %s", g_cpsTenths / 10, g_cpsTenths % 10, dur);
-        else
-            wsprintfW(cap, L"实测 -- 次/秒 · %s", dur);
-        DrawTextW(dc, cap, -1, &capr, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        FormatDuration(run ? (GetTickCount64() - g_startTick) : g_lastRunMs, durBuf);
+        if (g_cpsTenths >= 0) wsprintfW(cpsBuf, L"%d.%d", g_cpsTenths / 10, g_cpsTenths % 10);
+        else wsprintfW(cpsBuf, L"--");
     } else {
-        DrawTextW(dc, L"本次点击", -1, &capr, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        wsprintfW(cpsBuf, L"--");
+        wsprintfW(durBuf, L"00:00");
+    }
+    const wchar_t* vals[3] = { cntBuf, cpsBuf, durBuf };
+    const wchar_t* labs[3] = { L"点击 次", L"实测 次/秒", L"时长" };
+    // 列宽预留：点击到百万次、实测到四位数、时长到 100 分钟都不挪位
+    const wchar_t* reserve[3] = { L"1,000,000", L"1000.0", L"100:00" };
+    int colW[3], totalW = 0;
+    for (int i = 0; i < 3; ++i) {
+        SIZE vs, ls, rs;
+        SelectObject(dc, g_fMetric);
+        GetTextExtentPoint32W(dc, vals[i], lstrlenW(vals[i]), &vs);
+        GetTextExtentPoint32W(dc, reserve[i], lstrlenW(reserve[i]), &rs);
+        if (rs.cx > vs.cx) vs.cx = rs.cx;
+        SelectObject(dc, g_fSmall);
+        GetTextExtentPoint32W(dc, labs[i], lstrlenW(labs[i]), &ls);
+        colW[i] = vs.cx > ls.cx ? vs.cx : ls.cx;
+        totalW += colW[i];
+    }
+    totalW += S(16) * 2;
+    const int metricsLeft = g_L.cw - g_L.padX - totalW;
+    int mx = metricsLeft;
+    for (int i = 0; i < 3; ++i) {
+        SelectObject(dc, g_fMetric);
+        SetTextColor(dc, kInk);
+        RECT vr = { mx, top, mx + colW[i], top + tState.tmHeight };
+        DrawTextW(dc, vals[i], -1, &vr, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, g_fSmall);
+        SetTextColor(dc, subColor);
+        RECT lr = { mx, top + tState.tmHeight + gap, mx + colW[i], top + blockH };
+        DrawTextW(dc, labs[i], -1, &lr, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        mx += colW[i] + S(16);
     }
 
-    // 右下：本次计数大字 + “次”（数字底边落在同一基线上）
-    wchar_t numBuf[40];
-    FormatCount(ReadCount(), numBuf);
-    SelectObject(dc, g_fNum);
-    SIZE ns;
-    GetTextExtentPoint32W(dc, numBuf, lstrlenW(numBuf), &ns);
-    SelectObject(dc, g_fSmall);
-    SIZE us;
-    GetTextExtentPoint32W(dc, L"次", 1, &us);
-    int nx = g_L.cw - g_L.padX - (ns.cx + S(3) + us.cx);
-    SelectObject(dc, g_fNum);
-    SetTextColor(dc, kInk);
-    TextOutW(dc, nx, baseY - tNum.tmAscent, numBuf, lstrlenW(numBuf));
-    SelectObject(dc, g_fSmall);
-    SetTextColor(dc, run ? RGB(62, 106, 62) : RGB(93, 93, 93));
-    TextOutW(dc, nx + ns.cx + S(3), baseY - tSmall.tmAscent, L"次", 1);
+    // 左上：状态大字（运行中绿色，停止深灰）
+    SelectObject(dc, g_fState);
+    SetTextColor(dc, run ? RGB(20, 107, 20) : kInk);
+    RECT sr = { g_L.padX + dot + S(6), stateTop, metricsLeft - S(10), stateTop + tState.tmHeight };
+    DrawTextW(dc, run ? L"运行中" : L"已停止", -1, &sr, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
     SelectObject(dc, fOld);
     RestoreDC(dc, saved);
@@ -2362,7 +2342,7 @@ static void ShowTrayMenu(void) {
 static void ChangeDpi(int dpi) {
     if (dpi < 48) dpi = 96;
     g_dpi = dpi;
-    HFONT old[6] = { g_fBase, g_fBold, g_fSmall, g_fSmallBold, g_fState, g_fNum };
+    HFONT old[6] = { g_fBase, g_fBold, g_fSmall, g_fSmallBold, g_fState, g_fMetric };
     CreateFontsOnly();
     if (g_hEditInterval) SendMessageW(g_hEditInterval, WM_SETFONT, (WPARAM)g_fBase, TRUE);
     if (g_hUnitBtn) InvalidateRect(g_hUnitBtn, NULL, TRUE);
@@ -2594,11 +2574,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (IsRunning()) {
                 UpdateCpsSample(GetTickCount64(), c);
                 g_shownCount = c;
-                RECT r = { g_L.banner.right - S(240), 0, g_L.banner.right, g_L.banner.bottom };
+                RECT r = { g_L.banner.right - S(310), 0, g_L.banner.right, g_L.banner.bottom };
                 InvalidateRect(hwnd, &r, FALSE);   // 计数、实测速率、运行时长一起刷新
             } else if (c != g_shownCount) {
                 g_shownCount = c;
-                RECT r = { g_L.banner.right - S(240), 0, g_L.banner.right, g_L.banner.bottom };
+                RECT r = { g_L.banner.right - S(310), 0, g_L.banner.right, g_L.banner.bottom };
                 InvalidateRect(hwnd, &r, FALSE);
             }
             return 0;
@@ -2715,9 +2695,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         UnregisterAll();
         if (g_evStop) { CloseHandle(g_evStop); g_evStop = NULL; }
         if (g_evWake) { CloseHandle(g_evWake); g_evWake = NULL; }
-        HFONT deadFonts[6] = { g_fBase, g_fBold, g_fSmall, g_fSmallBold, g_fState, g_fNum };
+        HFONT deadFonts[6] = { g_fBase, g_fBold, g_fSmall, g_fSmallBold, g_fState, g_fMetric };
         DeleteFonts(deadFonts, 6);
-        g_fBase = g_fBold = g_fSmall = g_fSmallBold = g_fState = g_fNum = NULL;
+        g_fBase = g_fBold = g_fSmall = g_fSmallBold = g_fState = g_fMetric = NULL;
         if (g_brFace) { DeleteObject(g_brFace); g_brFace = NULL; }
         if (g_brWhite) { DeleteObject(g_brWhite); g_brWhite = NULL; }
         if (g_brLine) { DeleteObject(g_brLine); g_brLine = NULL; }
